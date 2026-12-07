@@ -1,1 +1,4 @@
 feedback-worker/.read-key
+
+# состояние сторожа группы — у каждой машины своё
+tools/.feed-seen.json
