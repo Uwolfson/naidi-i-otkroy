@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Студия — голоса семьи</title>
+<title>Семья в игре</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <style>
@@ -28,6 +28,12 @@
   .state{font-size:13px;color:var(--ink-faint,#9A9284);margin-top:6px;}
   .state.ok{color:var(--teal);}
   .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;}
+  .pic{width:64px;height:64px;border-radius:12px;background:var(--surface-2,#FAF8F3);
+    border:1px solid var(--rule);object-fit:contain;flex:0 0 auto;}
+  .picNo{width:64px;height:64px;border-radius:12px;border:1px dashed var(--rule);
+    display:grid;place-items:center;font-size:12px;color:var(--ink-faint,#9A9284);
+    text-align:center;line-height:1.2;flex:0 0 auto;}
+  code{font:inherit;font-size:13px;background:var(--surface-2,#FAF8F3);padding:1px 5px;border-radius:5px;}
   button{font:inherit;border:0;border-radius:999px;padding:9px 16px;font-size:14.5px;
     cursor:pointer;background:#F3F0E8;color:var(--ink);box-shadow:inset 0 0 0 1px var(--rule);}
   button:disabled{opacity:.45;cursor:default;}
@@ -45,8 +51,9 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>Голоса семьи</h1>
-  <p class="lead">Каждый записывает свою фразу своим голосом. В игре ребёнок увидит фотографию и услышит именно этого человека.</p>
+  <h1>Семья в игре</h1>
+  <p class="lead">Каждому — своя фотография и своя фраза своим голосом. В игре ребёнок увидит это лицо и по нажатию услышит именно этого человека.</p>
+  <p class="lead"><b>Делать это нужно на том устройстве, где ребёнок играет.</b> Фотографии и записи лежат в памяти браузера и никуда не переезжают: на планшете и на компьютере это разные хранилища. Перенесите снимки на планшет любым способом, а дальше добавьте их здесь.</p>
   <p class="lead"><b>Записи остаются на этом устройстве.</b> Никуда не отправляются и никуда не выкладываются: лежат в памяти браузера, пока вы сами не нажмёте «Скачать всё». Страница открыта по общей ссылке, но записи по ней недоступны — они не на сервере.</p>
   <p class="lead"><b>Как писать.</b> Тихая комната, телефон или гарнитура сантиметрах в двадцати ото рта, обычная домашняя интонация — не диктором. Фразу можно переписывать сколько угодно, сохраняется последняя. Шум улицы и эхо пустой комнаты потом не убрать, лучше выбрать место поспокойнее.</p>
 
@@ -60,7 +67,17 @@
     <div class="state" id="hint"></div>
   </div>
 
+  <div class="card">
+    <div class="row">
+      <button class="go" id="picsBtn">Добавить картинки пачкой</button>
+      <span class="tip">Можно выбрать сразу все: кто где — определю по имени файла, например <code>ded_valera.png</code>.</span>
+    </div>
+    <div class="state" id="picsNow"></div>
+  </div>
+
   <div id="list"></div>
+  <input type="file" id="picsInput" accept="image/*" multiple hidden>
+  <input type="file" id="picOne" accept="image/*" hidden>
 </div>
 
 <div class="foot">
@@ -101,11 +118,34 @@
   var db = null;
   function openDb(){
     return new Promise(function(res){
-      var rq = indexedDB.open("naidi-family", 1);
-      rq.onupgradeneeded = function(){ rq.result.createObjectStore("takes"); };
+      var rq = indexedDB.open("naidi-family", 2);
+      rq.onupgradeneeded = function(){
+        var d = rq.result;
+        if(!d.objectStoreNames.contains("takes")) d.createObjectStore("takes");
+        // Отдельная витрина для игры: там лежит уже готовое к показу —
+        // обработанный звук, картинка и имя. Игра про запись ничего не
+        // знает и ничего не умеет чинить, поэтому чинится здесь.
+        if(!d.objectStoreNames.contains("game")) d.createObjectStore("game");
+      };
       rq.onsuccess = function(){ db = rq.result; res(db); };
       rq.onerror = function(){ res(null); };
     });
+  }
+  function one(store, mode, fn){
+    return new Promise(function(res){
+      if(!db) return res(null);
+      var t = db.transaction(store, mode), r = fn(t.objectStore(store));
+      t.oncomplete = function(){ res(r ? r.result : true); };
+      t.onerror = function(){ res(null); };
+    });
+  }
+  function getGame(id){ return one("game", "readonly", function(o){ return o.get(id); }); }
+  async function patchGame(id, patch){
+    var cur = (await getGame(id)) || {};
+    for(var k in patch) cur[k] = patch[k];
+    cur.id = id;
+    await one("game", "readwrite", function(o){ o.put(cur, id); });
+    return cur;
   }
   function put(id, rec){
     return new Promise(function(res){
@@ -127,8 +167,9 @@
   function wipeAll(){
     return new Promise(function(res){
       if(!db) return res();
-      var t = db.transaction("takes", "readwrite");
+      var t = db.transaction(["takes", "game"], "readwrite");
       t.objectStore("takes").clear();
+      t.objectStore("game").clear();
       t.oncomplete = function(){ res(); };
     });
   }
@@ -243,6 +284,10 @@
       curId = null; render(); return;
     }
     await put(curId, {pcm: pcm, rate: ctx.sampleRate, at: Date.now()});
+    await pubVoice(curId);
+    have[curId] = pcm.length / ctx.sampleRate;
+    var g = await getGame(curId);
+    inGame[curId] = g && g.pcm ? (g.pcm.length / g.rate) : 0;
     $("hint").textContent = "";
     curId = null;
     render();
@@ -313,11 +358,76 @@
   }
 
   /* ── Вид ────────────────────────────────────────── */
-  var have = {};
+  var have = {}, pics = {}, inGame = {};
+  /* ── Что уходит в игру ──────────────────────────────
+     Игра берёт готовое и ничего не доделывает: голос уже очищен и обрезан,
+     картинка уменьшена. Три секунды — ровно столько длится оживание
+     предмета в игре; что сказано дальше, ребёнок не услышит, поэтому длину
+     видно прямо в карточке. */
+  var GAME_SEC = 3;
+
+  function nameOf(id){
+    for(var i = 0; i < PEOPLE.length; i++) if(PEOPLE[i][0] === id) return PEOPLE[i][1];
+    return id;
+  }
+
+  async function pubVoice(id){
+    var rec = await get(id);
+    if(!rec) return;
+    var clean = tidy(rec.pcm, rec.rate);
+    var max = Math.round(rec.rate * GAME_SEC);
+    if(clean.length > max){
+      clean = clean.slice(0, max);
+      // обрыв на полуслове щёлкает — гасим последние десять миллисекунд
+      var f = Math.min(Math.round(rec.rate * 0.01), clean.length);
+      for(var i = 0; i < f; i++) clean[clean.length - 1 - i] *= i / f;
+    }
+    await patchGame(id, {pcm: clean, rate: rec.rate, name: nameOf(id),
+                         phrase: phrases[id] || "", at: Date.now()});
+  }
+
+  /* Снимок с телефона весит мегабайты, а в игре он размером с ладонь.
+     Уменьшаем до 640 и храним png — у вырезанных фотографий прозрачный
+     фон, и jpeg залил бы его чёрным. */
+  function shrink(file){
+    return new Promise(function(res, rej){
+      var url = URL.createObjectURL(file), im = new Image();
+      im.onload = function(){
+        var k = Math.min(1, 640 / Math.max(im.width, im.height));
+        var c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(im.width * k));
+        c.height = Math.max(1, Math.round(im.height * k));
+        c.getContext("2d").drawImage(im, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(function(b){ b ? res(b) : rej(new Error("не вышло")); }, "image/png");
+      };
+      im.onerror = function(){ URL.revokeObjectURL(url); rej(new Error("не картинка")); };
+      im.src = url;
+    });
+  }
+
+  async function savePic(id, file){
+    var blob = await shrink(file);
+    await patchGame(id, {pic: blob, name: nameOf(id), at: Date.now()});
+  }
+
+  // Имя файла — это и есть ответ на вопрос «кто это»: ded_valera.png.
+  function idFromFile(name){
+    var stem = String(name).replace(/\.[^.]+$/, "").toLowerCase();
+    for(var i = 0; i < PEOPLE.length; i++) if(PEOPLE[i][0] === stem) return PEOPLE[i][0];
+    return null;
+  }
+
   async function refreshHave(){
     for(var i = 0; i < PEOPLE.length; i++){
-      var r = await get(PEOPLE[i][0]);
-      have[PEOPLE[i][0]] = r ? (r.pcm.length / r.rate) : 0;
+      var id = PEOPLE[i][0];
+      var r = await get(id);
+      have[id] = r ? (r.pcm.length / r.rate) : 0;
+      var g = await getGame(id);
+      // запись есть, а в игре её нет — сделана до появления витрины
+      if(r && (!g || !g.pcm)){ await pubVoice(id); g = await getGame(id); }
+      pics[id] = g && g.pic ? g.pic : null;
+      inGame[id] = g && g.pcm ? (g.pcm.length / g.rate) : 0;
     }
   }
 
@@ -331,6 +441,19 @@
 
       var head = document.createElement("div");
       head.className = "who";
+      head.style.gridTemplateColumns = "64px 1fr auto";
+
+      if(pics[id]){
+        var im = document.createElement("img");
+        im.className = "pic"; im.alt = "";
+        im.src = URL.createObjectURL(pics[id]);
+        im.addEventListener("load", function(){ URL.revokeObjectURL(this.src); });
+        head.appendChild(im);
+      } else {
+        var no = document.createElement("div");
+        no.className = "picNo"; no.textContent = "нет фото";
+        head.appendChild(no);
+      }
 
       var left = document.createElement("div");
       var nm = document.createElement("div");
@@ -343,6 +466,7 @@
       ph.addEventListener("input", function(){
         phrases[id] = ph.value;
         try{ localStorage.setItem(PKEY, JSON.stringify(phrases)); }catch(e){}
+        patchGame(id, {phrase: ph.value, name: name});
       });
       left.appendChild(ph);
 
@@ -352,6 +476,15 @@
         : have[id] ? ("Записано, " + have[id].toFixed(1) + " с")
         : "Пока не записано";
       left.appendChild(st);
+
+      var go = document.createElement("div");
+      go.className = "state" + (pics[id] && inGame[id] ? " ok" : "");
+      go.textContent = !pics[id] ? "В игру не попадёт: нет фотографии."
+        : !inGame[id] ? "В игре будет картинка, но молча — голос не записан."
+        : have[id] > inGame[id] + 0.3
+          ? ("В игре: картинка и первые " + inGame[id].toFixed(1) + " с голоса — дальше ребёнок не услышит.")
+          : "В игре: картинка и голос.";
+      left.appendChild(go);
       head.appendChild(left);
 
       var right = document.createElement("div");
@@ -373,6 +506,10 @@
           pl.onclick = function(){ play(id); };
           right.appendChild(pl);
         }
+        var pc = document.createElement("button");
+        pc.textContent = pics[id] ? "Другая картинка" : "Картинка";
+        pc.onclick = function(){ pickOne(id); };
+        right.appendChild(pc);
       }
       head.appendChild(right);
       card.appendChild(head);
@@ -409,6 +546,40 @@
     a.click();
     $("tip").textContent = "Готово: " + n + " записей.";
   };
+
+  /* Картинки. По одной — из карточки; пачкой — когда снимки уже названы
+     по людям: имя файла и говорит, кто это, иначе одиннадцать штук пришлось
+     бы раскладывать руками. */
+  var pickFor = null;
+  $("picOne").addEventListener("change", async function(){
+    var f = this.files && this.files[0];
+    this.value = "";
+    if(!f || !pickFor) return;
+    var id = pickFor; pickFor = null;
+    try{ await savePic(id, f); }
+    catch(e){ $("hint").textContent = "Не вышло прочитать картинку."; return; }
+    await refreshHave(); render();
+  });
+  function pickOne(id){ pickFor = id; $("picOne").click(); }
+
+  $("picsBtn").onclick = function(){ $("picsInput").click(); };
+  $("picsInput").addEventListener("change", async function(){
+    var files = Array.prototype.slice.call(this.files || []);
+    this.value = "";
+    if(!files.length) return;
+    $("picsNow").textContent = "Разбираю…";
+    var ok = 0, skipped = [];
+    for(var i = 0; i < files.length; i++){
+      var id = idFromFile(files[i].name);
+      if(!id){ skipped.push(files[i].name); continue; }
+      try{ await savePic(id, files[i]); ok++; }
+      catch(e){ skipped.push(files[i].name); }
+    }
+    await refreshHave(); render();
+    $("picsNow").textContent = "Добавлено: " + ok +
+      (skipped.length ? ". Не понял, кто это: " + skipped.join(", ") +
+       " — переименуйте файл в имя из списка ниже или добавьте из карточки." : "");
+  });
 
   $("wipe").onclick = async function(){
     if(!confirm("Стереть все записи с этого устройства?")) return;

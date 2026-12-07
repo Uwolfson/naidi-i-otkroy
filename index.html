@@ -808,6 +808,47 @@
     {id:"lamp",    name:"Лампа",      art:"💡", react:"spin",   cat:"room"}
   ];
   var BY_ID = {}; ITEMS.forEach(function(i){ BY_ID[i.id] = i; });
+
+  /* ── Семья ──────────────────────────────────────────
+     Фотографии и голоса родных лежат в памяти браузера того устройства,
+     где играют, а не в этой папке: игра открыта по общей ссылке, и класть
+     туда лица и имена нельзя. Кладёт их родитель на странице family.html,
+     отсюда они только читаются.
+
+     Поэтому семья живёт вне ITEMS: в каталог она не попадает, из коробки
+     не выпадает, на полке не висит и в общий набор не входит. Её видно
+     только когда родитель выбрал тему «Семья». */
+  var FAM = [];
+  function famLoad(){
+    return new Promise(function(res){
+      if(!window.indexedDB) return res([]);
+      var rq;
+      // Открываем без номера версии: менять хранилище — дело страницы
+      // записи. Игра этого уметь не должна, иначе та страница, открытая
+      // на другой вкладке, перестанет открываться совсем.
+      try{ rq = indexedDB.open("naidi-family"); }catch(e){ return res([]); }
+      rq.onerror = function(){ res([]); };
+      rq.onsuccess = function(){
+        var d = rq.result, out = [];
+        if(!d.objectStoreNames.contains("game")){ d.close(); return res(out); }
+        var cur = d.transaction("game", "readonly").objectStore("game").openCursor();
+        cur.onsuccess = function(){
+          var c = cur.result;
+          if(!c){ d.close(); return res(out); }
+          var r = c.value;
+          // Без фотографии предмета нет: показывать нечего и искать нечего.
+          if(r && r.pic && r.name){
+            out.push({id: "fam_" + r.id, name: r.name, art: "🙂",
+                      react: "bounce", cat: "family",
+                      pic: URL.createObjectURL(r.pic),
+                      pcm: r.pcm || null, rate: r.rate || 0});
+          }
+          c.continue();
+        };
+        cur.onerror = function(){ d.close(); res(out); };
+      };
+    });
+  }
   var STARTER = ITEMS.slice(0,6).map(function(i){ return i.id; });
 
   var PRAISE = ["Верно!","Точно!","Правильно!","Да!","Ага!","Есть!","Так и есть!","Вот так!","Получилось!","Да, верно!"];
@@ -846,7 +887,11 @@
     {id:"sea",   name:"Море"},
     {id:"space", name:"Небо"},
     {id:"numbers", name:"Цифры"},
-    {id:"music", name:"Музыкальные инструменты"}
+    {id:"music", name:"Музыкальные инструменты"},
+    // Состав приходит с устройства. Тему держим в списке всегда, иначе при
+    // перезагрузке выбор родителя слетал бы: хранилище читается не сразу,
+    // а сохранённую тему игра проверяет по этому списку.
+    {id:"family", name:"Семья"}
   ];
   function themeName(id){
     for(var i = 0; i < THEMES.length; i++) if(THEMES[i].id === id) return THEMES[i].name;
@@ -854,6 +899,7 @@
   }
   // Предметы темы во всём каталоге — для подсчётов на экране выбора
   function themeAll(id){
+    if(id === "family") return FAM.slice();
     return ITEMS.filter(function(it){ return it.cat === id; });
   }
 
@@ -1335,7 +1381,8 @@
     img.alt = ""; img.draggable = false;
     img.setAttribute("aria-hidden", "true");
     img.addEventListener("error", function(){ el.textContent = item.art; });
-    img.src = "art/" + item.id + ".png?v=" + ART_VER;
+    // у семьи картинка из памяти устройства, в папке art её нет
+    img.src = item.pic || ("art/" + item.id + ".png?v=" + ART_VER);
     el.appendChild(img);
   }
 
@@ -1770,6 +1817,20 @@
   var sfxBuffers = {}, sfxAsked = {}, sfxError = "";
 
   function loadSample(id){
+    if(sfxBuffers[id]) return;
+    // У семьи записи нет файлом: родитель наговорил её прямо в браузере,
+    // и она лежит разобранными отсчётами. Собираем буфер на месте —
+    // дальше он играется ровно так же, как любой другой.
+    var it = BY_ID[id];
+    if(it && it.pcm && it.rate){
+      var c0 = ac(); if(!c0) return;
+      try{
+        var b = c0.createBuffer(1, it.pcm.length, it.rate);
+        b.getChannelData(0).set(it.pcm);
+        sfxBuffers[id] = b;
+      }catch(e){ sfxBuffers[id] = null; }
+      return;
+    }
     if(sfxAsked[id] || !SFX_FILES[id]) return;
     var c = ac(); if(!c) return;
     sfxAsked[id] = true;
@@ -1867,6 +1928,13 @@
 
   function itemSound(item){
     if(item.cat === "numbers") return bell();
+    // Голос родного уже обработан страницей записи: тишина срезана,
+    // громкость приведена к пику 0,89 — усиление здесь под неё.
+    if(item.cat === "family"){
+      loadSample(item.id);
+      playSample(item.id, 0, 3, {gain:0.6});
+      return;
+    }
     var o = SFX_OPTS[item.id] || {};
     if(playSample(item.id, o.offset, o.dur, o)) return;
     loadSample(item.id);                       // не успел загрузиться — к следующему разу успеет
@@ -2155,7 +2223,8 @@
     var box = $("poolChips");
     box.textContent = "";
     THEMES.forEach(function(t){
-      if(!themeAll(t.id).length) return;
+      // семьи в общем наборе нет по устройству игры — выключать нечего
+      if(t.id === "family" || !themeAll(t.id).length) return;
       var on = !poolOff(t.id);
       var b = document.createElement("button");
       b.className = "chip" + (on ? " on" : "");
@@ -2173,7 +2242,13 @@
   function syncThemeLine(){
     var name = themeName(S.theme), el = $("themeNow");
     el.hidden = !name;
-    if(name) el.textContent = "Тема: " + name;
+    if(name){
+      // Семью родитель кладёт на устройство сам. Если её там нет — игра
+      // молча играет общим набором, и надо сказать, почему.
+      var empty = S.theme === "family" && !FAM.length;
+      el.textContent = "Тема: " + name +
+        (empty ? " — на этом устройстве никого не добавили, играем общим набором" : "");
+    }
     $("themeBtn").textContent = name ? "Сменить тему" : "Играть по теме";
   }
 
@@ -2445,7 +2520,6 @@
     settings.hidden = true;
     buildThemes(); buildPoolChips(); $("themes").hidden = false;
   });
-  syncThemeLine();
 
   $("jDump").addEventListener("click", function(){
     var blob = new Blob([JSON.stringify(J, null, 2)], {type:"application/json"});
@@ -2494,11 +2568,13 @@
   // игры (например, в артефакте Claude) остаётся путь через «Поделиться».
   var FEEDBACK_ENDPOINT = location.hostname === "uwolfson.github.io"
     ? "https://naidi-feedback.wolfson-u.workers.dev" : "";
-  var VERSION = "proto-30";
+  var VERSION = "proto-31";
   /* Что изменилось в этой версии — текст живёт рядом с номером, а не в вёрстке,
      чтобы номер и описание нельзя было развести по разным местам. Показывается
      в настройках и уезжает вместе с отзывом. */
   var VERSION_NOTE = [
+    "Появилась тема «Семья»: лица и голоса родных берутся из памяти того устройства, где играют, а не из игры. Родитель добавляет их на странице «Семья в игре» — нажал на человека, услышал его голос. Наружу они не уходят: в самой игре их нет.",
+    "Выбранная тема снова видна на входном экране. Раньше она показывалась только после захода в выбор тем, и казалось, что выбор слетел.",
     "Темы можно выключать из общего набора: на экране «Тема игры» под списком появились переключатели. Выключенная тема не попадётся ребёнку в общем наборе и не придёт из коробки, но выбрать её отдельно по-прежнему можно.",
     "Счёт выключен из общего набора с самого начала: «две машинки» рядом с «машинкой» ребёнок этого возраста разбирает не как количество, а как ещё одну картинку, и путается в обеих. Тему «Цифры» можно выбрать отдельно или вернуть в общий набор одним нажатием.",
     "У ксилофона и маракасов новые снимки: на прежних часть инструмента оставалась за краем кадра.",
@@ -2598,6 +2674,16 @@
   load();
   jLoad();
   applyVolumes();
+  syncThemeLine();
+  // Хранилище читается асинхронно, а экран уже нарисован: если семья
+  // нашлась, обновляем выбор темы на месте.
+  famLoad().then(function(list){
+    FAM = list;
+    FAM.forEach(function(i){ BY_ID[i.id] = i; });
+    if(!FAM.length) return;
+    if(!$("themes").hidden){ buildThemes(); buildPoolChips(); }
+    syncThemeLine();
+  });
   document.body.dataset.style = S.style;
   syncShelfNum();
 
