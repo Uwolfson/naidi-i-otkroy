@@ -55,6 +55,7 @@
   <p class="lead">Каждому — своя фотография и своя фраза своим голосом. В игре ребёнок увидит это лицо и по нажатию услышит именно этого человека.</p>
   <p class="lead"><b>Делать это нужно на том устройстве, где ребёнок играет.</b> Фотографии и записи лежат в памяти браузера и никуда не переезжают: на планшете и на компьютере это разные хранилища. Перенесите снимки на планшет любым способом, а дальше добавьте их здесь.</p>
   <p class="lead"><b>Записи остаются на этом устройстве.</b> Никуда не отправляются и никуда не выкладываются: лежат в памяти браузера, пока вы сами не нажмёте «Скачать всё». Страница открыта по общей ссылке, но записи по ней недоступны — они не на сервере.</p>
+  <p class="lead"><b>Если голос уже записан</b> — голосовым в телеграме, диктофоном, на другом телефоне — заново писать не нужно: добавьте файл, он пройдёт ту же обработку, что и запись с микрофона.</p>
   <p class="lead"><b>Как писать.</b> Тихая комната, телефон или гарнитура сантиметрах в двадцати ото рта, обычная домашняя интонация — не диктором. Фразу можно переписывать сколько угодно, сохраняется последняя. Шум улицы и эхо пустой комнаты потом не убрать, лучше выбрать место поспокойнее.</p>
 
   <div class="card">
@@ -75,9 +76,19 @@
     <div class="state" id="picsNow"></div>
   </div>
 
+  <div class="card">
+    <div class="row">
+      <button class="go" id="voiceBtn">Добавить голоса файлами</button>
+      <span class="tip">Голосовые из телеграма и диктофона: <code>.oga</code>, <code>.mp3</code>, <code>.m4a</code>, <code>.wav</code>. Кто где — по имени файла, как и с картинками.</span>
+    </div>
+    <div class="state" id="voiceNow"></div>
+  </div>
+
   <div id="list"></div>
   <input type="file" id="picsInput" accept="image/*" multiple hidden>
   <input type="file" id="picOne" accept="image/*" hidden>
+  <input type="file" id="voiceInput" accept="audio/*,.oga,.ogg,.opus,.m4a,.amr" multiple hidden>
+  <input type="file" id="voiceOne" accept="audio/*,.oga,.ogg,.opus,.m4a,.amr" hidden>
 </div>
 
 <div class="foot">
@@ -293,6 +304,68 @@
     render();
   }
 
+  /* ── Голос файлом ─────────────────────────
+     Микрофон есть только там, где сидит сам человек. Голосовые из телеграма
+     приходят файлом, и дальше путь тот же: разбираем в звук, кладём в
+     хранилище как запись и публикуем в игру тем же pubVoice. */
+  var FILE_SEC = 30;      // в игре звучат три секунды; хранить целиком песню незачем
+  var decCtx = null;
+  function audioCtx(){
+    if(ctx) return ctx;
+    if(!decCtx) decCtx = new (window.AudioContext || window.webkitAudioContext)();
+    return decCtx;
+  }
+  function readBuf(file){
+    return new Promise(function(res, rej){
+      var r = new FileReader();
+      r.onload = function(){ res(r.result); };
+      r.onerror = function(){ rej(new Error("чтение")); };
+      r.readAsArrayBuffer(file);
+    });
+  }
+  function decode(c, ab){
+    return new Promise(function(res, rej){
+      // старые браузеры знают только форму с двумя обработчиками
+      var pr;
+      try{ pr = c.decodeAudioData(ab, res, function(){ rej(new Error("формат")); }); }
+      catch(e){ return rej(new Error("формат")); }
+      if(pr && pr.then) pr.then(res, function(){ rej(new Error("формат")); });
+    });
+  }
+  /* Возвращает true, если файл был длиннее FILE_SEC и взято начало. */
+  async function voiceFromFile(id, file){
+    if(!file.size) throw new Error("пусто");
+    var buf = await decode(audioCtx(), await readBuf(file));
+    var rate = buf.sampleRate, len = buf.length, i, ch;
+    var cut = len > rate * FILE_SEC;
+    if(cut) len = Math.round(rate * FILE_SEC);
+    var pcm = new Float32Array(len);
+    if(buf.numberOfChannels > 1){
+      // телефон иногда пишет в два канала одним микрофоном — сводим в один
+      for(ch = 0; ch < buf.numberOfChannels; ch++){
+        var d = buf.getChannelData(ch);
+        for(i = 0; i < len; i++) pcm[i] += d[i] / buf.numberOfChannels;
+      }
+    } else {
+      pcm.set(buf.getChannelData(0).subarray(0, len));
+    }
+    if(len < rate * 0.25) throw new Error("коротко");
+    var peak = 0;
+    for(i = 0; i < len; i++){ var v = Math.abs(pcm[i]); if(v > peak) peak = v; }
+    if(peak < 0.002) throw new Error("тишина");
+    await put(id, {pcm: pcm, rate: rate, at: Date.now(), src: "file"});
+    await pubVoice(id);
+    return cut;
+  }
+  function voiceErr(e){
+    var m = e && e.message;
+    return m === "коротко" ? "звука меньше четверти секунды"
+         : m === "тишина" ? "в файле тишина"
+         : m === "пусто" ? "файл пустой"
+         : m === "чтение" ? "файл не прочитался"
+         : "браузер не знает этого формата";
+  }
+
   async function play(id){
     var rec = await get(id);
     if(!rec) return;
@@ -358,7 +431,7 @@
   }
 
   /* ── Вид ────────────────────────────────────────── */
-  var have = {}, pics = {}, inGame = {};
+  var have = {}, pics = {}, inGame = {}, fromFile = {};
   /* ── Что уходит в игру ──────────────────────────────
      Игра берёт готовое и ничего не доделывает: голос уже очищен и обрезан,
      картинка уменьшена. Три секунды — ровно столько длится оживание
@@ -411,10 +484,14 @@
     await patchGame(id, {pic: blob, name: nameOf(id), at: Date.now()});
   }
 
-  // Имя файла — это и есть ответ на вопрос «кто это»: ded_valera.png.
+  // Имя файла — это и есть ответ на вопрос «кто это»: ded_valera.png. У голосовых
+  // скачанных из телеграма, сзади часто номер: ded_valera_2.oga — тоже он.
   function idFromFile(name){
     var stem = String(name).replace(/\.[^.]+$/, "").toLowerCase();
-    for(var i = 0; i < PEOPLE.length; i++) if(PEOPLE[i][0] === stem) return PEOPLE[i][0];
+    var bare = stem.replace(/[ _-]*\(?\d+\)?$/, "");
+    for(var i = 0; i < PEOPLE.length; i++){
+      if(PEOPLE[i][0] === stem || PEOPLE[i][0] === bare) return PEOPLE[i][0];
+    }
     return null;
   }
 
@@ -423,6 +500,7 @@
       var id = PEOPLE[i][0];
       var r = await get(id);
       have[id] = r ? (r.pcm.length / r.rate) : 0;
+      fromFile[id] = !!(r && r.src === "file");
       var g = await getGame(id);
       // запись есть, а в игре её нет — сделана до появления витрины
       if(r && (!g || !g.pcm)){ await pubVoice(id); g = await getGame(id); }
@@ -473,7 +551,7 @@
       var st = document.createElement("div");
       st.className = "state" + (have[id] ? " ok" : "");
       st.textContent = recording && curId === id ? "Идёт запись…"
-        : have[id] ? ("Записано, " + have[id].toFixed(1) + " с")
+        : have[id] ? ((fromFile[id] ? "Из файла, " : "Записано, ") + have[id].toFixed(1) + " с")
         : "Пока не записано";
       left.appendChild(st);
 
@@ -481,7 +559,9 @@
       go.className = "state" + (pics[id] && inGame[id] ? " ok" : "");
       go.textContent = !pics[id] ? "В игру не попадёт: нет фотографии."
         : !inGame[id] ? "В игре будет картинка, но молча — голос не записан."
-        : have[id] > inGame[id] + 0.3
+        // предупреждаем только о резе по лимиту: срезанную тишину
+        // по краям (её много в голосовых из телеграма) ребёнок и не должен слышать
+        : inGame[id] >= GAME_SEC - 0.05
           ? ("В игре: картинка и первые " + inGame[id].toFixed(1) + " с голоса — дальше ребёнок не услышит.")
           : "В игре: картинка и голос.";
       left.appendChild(go);
@@ -506,6 +586,11 @@
           pl.onclick = function(){ play(id); };
           right.appendChild(pl);
         }
+        var vf = document.createElement("button");
+        vf.textContent = have[id] ? "Другой файл" : "Голос файлом";
+        vf.disabled = recording;
+        vf.onclick = function(){ pickVoice(id); };
+        right.appendChild(vf);
         var pc = document.createElement("button");
         pc.textContent = pics[id] ? "Другая картинка" : "Картинка";
         pc.onclick = function(){ pickOne(id); };
@@ -579,6 +664,50 @@
     $("picsNow").textContent = "Добавлено: " + ok +
       (skipped.length ? ". Не понял, кто это: " + skipped.join(", ") +
        " — переименуйте файл в имя из списка ниже или добавьте из карточки." : "");
+  });
+
+  /* Голоса файлами — тот же порядок, что у картинок: пачкой по именам
+     файлов или по одному из карточки. */
+  var voiceFor = null;
+  $("voiceOne").addEventListener("change", async function(){
+    var f = this.files && this.files[0];
+    this.value = "";
+    if(!f || !voiceFor) return;
+    var id = voiceFor; voiceFor = null;
+    $("voiceNow").textContent = "Разбираю звук…";
+    var cut = false;
+    try{ cut = await voiceFromFile(id, f); }
+    catch(e){
+      $("voiceNow").innerHTML = '<span class="err">' + nameOf(id) + ": " + voiceErr(e) + "</span>";
+      return;
+    }
+    await refreshHave(); render();
+    $("voiceNow").textContent = nameOf(id) + ": голос добавлен" +
+      (cut ? " (взял первые " + FILE_SEC + " с)" : "") + ".";
+  });
+  function pickVoice(id){ voiceFor = id; $("voiceOne").click(); }
+
+  $("voiceBtn").onclick = function(){ $("voiceInput").click(); };
+  $("voiceInput").addEventListener("change", async function(){
+    var files = Array.prototype.slice.call(this.files || []);
+    this.value = "";
+    if(!files.length) return;
+    $("voiceNow").textContent = "Разбираю звук…";
+    var ok = 0, bad = [], cut = [], unknown = 0;
+    for(var i = 0; i < files.length; i++){
+      var f = files[i], id = idFromFile(f.name);
+      if(!id){ bad.push(f.name + " — не понял, чей это голос"); unknown++; continue; }
+      try{
+        if(await voiceFromFile(id, f)) cut.push(nameOf(id));
+        ok++;
+      }catch(e){ bad.push(f.name + " — " + voiceErr(e)); }
+    }
+    await refreshHave(); render();
+    $("voiceNow").textContent = "Добавлено голосов: " + ok +
+      (cut.length ? ". Взял первые " + FILE_SEC + " с у таких: " + cut.join(", ") : "") +
+      (bad.length ? ". Не вышло: " + bad.join("; ") : "") +
+      // совет про имя файла уместен только там, где дело действительно в имени
+      (unknown ? " — переименуйте файл в имя из списка ниже или добавьте из карточки." : (bad.length ? "." : ""));
   });
 
   $("wipe").onclick = async function(){

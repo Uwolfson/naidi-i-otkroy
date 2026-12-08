@@ -2206,7 +2206,10 @@
     THEMES.forEach(function(t){
       var all = themeAll(t.id);
       if(!all.length) return;
-      var names = all.slice(0, 4).map(function(i){ return i.name.toLowerCase(); }).join(", ");
+      // в семье имена собственные: «дедушка валера» с маленькой — неуважительно
+      var names = all.slice(0, 4).map(function(i){
+        return t.id === "family" ? i.name : i.name.toLowerCase();
+      }).join(", ");
       if(all.length > 4) names += " и ещё " + (all.length - 4);
       var note = all.length + " " + plural(all.length, "предмет", "предмета", "предметов") +
                  ": " + names;
