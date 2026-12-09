@@ -1429,6 +1429,13 @@
      и улетает. Запоминается порядок нажатий — из него и собирается пул
      угадывания. Ребёнок сам набирает себе игру, а любимое остаётся в ней. */
   var picks = [], pairQueue = [];
+  /* Предметы оживают разное время и доигрывают вразнобой: вертолёт,
+     нажатый третьим, качается дольше яблока, нажатого шестым. Раньше
+     переход к парам запускал каждый доигравший после последнего нажатия, то
+     есть раунд начинался по два-четыре раза подряд: вопрос звучал повторно,
+     а цель сменялась под пальцем — верное нажатие считалось ошибкой.
+     Ждём ровно того, кого нажали последним: на него ребёнок и смотрит. */
+  var pickSeq = 0, chooserDone = false;
 
   /* Раскладка экрана выбора. Берём самый КРУПНЫЙ размер предмета, при
      котором они укладываются в несколько рядов: крупная картинка сама по
@@ -1505,6 +1512,7 @@
 
   function startChooser(){
     picks = []; pairQueue = [];
+    pickSeq = 0; chooserDone = false;
     clearTimers();
     jChooserStart();
     busy = false;
@@ -1556,18 +1564,24 @@
     jPick(item.id);
     say(item.name, 2, "n_" + item.id);
     // остальные предметы остаются нажимаемыми: здесь никто не ждёт своей очереди
+    var seq = ++pickSeq;
     playReaction(el, item, function(){
       el.classList.add("taken");
       setTimeout(function(){
         // Клетка остаётся пустой: если убрать предмет из сетки, остальные
         // перескочат на его место, и ребёнок будет тыкать туда, где предмет был.
         el.style.visibility = "hidden";
-        if(!chooser.querySelector(".item:not([data-taken])")) finishChooser();
+        // к парам переводит только тот, кого нажали последним
+        if(seq !== pickSeq) return;
+        if(chooser.querySelector(".item:not([data-taken])")) return;
+        finishChooser();
       }, 430);
     });
   }
 
   function finishChooser(){
+    if(chooserDone) return;
+    chooserDone = true;
     chooser.hidden = true;
     clearTimers();
     // младшим угадывание не даём совсем: для них свободный выбор и есть игра
@@ -1605,10 +1619,23 @@
     lastTargetId = target.id;
 
     var row = pair.slice();
-    // «Угадайка» — четыре предмета: к своей паре добавляется следующая по
-    // очереди, но целью всегда остаётся предмет из текущей пары
-    if(S.mode === "guess" && pairQueue.length){
-      row = row.concat(pairQueue[0].map(function(id){ return BY_ID[id]; }));
+    if(S.mode === "guess"){
+      // «Угадайка» обещает четыре предмета сразу. Лучшие соседи — следующая
+      // пара по очереди: их только что называли. На последней паре круга
+      // очередь пуста, и раунд выходил из двух карточек — вдвое легче остальных;
+      // добираем из того же выбора ребёнка, цель при этом всё равно из своей пары.
+      var extra = pairQueue.length ? pairQueue[0].slice() : [];
+      picks.forEach(function(id){
+        if(row.length + extra.length >= 4) return;
+        if(extra.indexOf(id) !== -1) return;
+        if(row.some(function(i){ return i.id === id; })) return;
+        extra.push(id);
+      });
+      row = row.concat(extra.map(function(id){ return BY_ID[id]; }));
+    } else {
+      // «Найди» — ровно два предмета. В последней паре круга их бывает три:
+      // к ней прицеплён нечётный остаток выбора.
+      row = [target].concat(row.filter(function(i){ return i.id !== target.id; })).slice(0, 2);
     }
     row = row.slice(0, 4).sort(function(){ return Math.random() - 0.5; });
 
